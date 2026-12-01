@@ -71,7 +71,7 @@ fn cy_from(_w: i32, _h: i32) -> i32 {
 pub unsafe fn load_icon(cx: i32) -> HICON {
     let images = parse_ico();
     if images.is_empty() {
-        return 0;
+        return std::ptr::null_mut();
     }
     let mut best: Option<&IcoImage> = None;
     let mut best_diff = i32::MAX;
@@ -85,7 +85,7 @@ pub unsafe fn load_icon(cx: i32) -> HICON {
     }
     let img = match best {
         Some(i) => i,
-        None => return 0,
+        None => return std::ptr::null_mut(),
     };
     CreateIconFromResourceEx(
         img.bytes.as_ptr(),

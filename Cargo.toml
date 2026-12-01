@@ -6,7 +6,7 @@ description = "Windows 11 浅色/深色主题自动切换（跟随日出日落 �
 license = "MIT"
 
 [dependencies]
-windows-sys = { version = "0.52", features = [
+windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
@@ -30,10 +30,10 @@ windows-sys = { version = "0.52", features = [
     # 关于窗口链接悬停：ScreenToClient / TrackMouseEvent / TRACKMOUSEEVENT
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
-winreg = "0.52"
+winreg = "0.55"
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1.1"
 anyhow = "1"
 win32_notif = { git = "https://github.com/ahqsoftorg/win32_notif.git", branch = "master" }
 

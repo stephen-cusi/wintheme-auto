@@ -29,8 +29,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, FillRect,
-    FillRgn, GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC, ScreenToClient, SetBkColor,
-    SetBkMode, SetTextColor, SelectObject, UpdateWindow,
+    FillRgn, GetDC, GetTextExtentPoint32W, HBRUSH, HDC, HGDIOBJ, InvalidateRect, ReleaseDC,
+    ScreenToClient, SetBkColor, SetBkMode, SetTextColor, SelectObject, UpdateWindow,
 };
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, CW_USEDEFAULT, DefWindowProcW, DestroyMenu, DestroyWindow,
     AppendMenuW, CreatePopupMenu, EnumChildWindows,
     GetClientRect, GetClassNameW, GetCursorPos, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
-    IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MF_CHECKED, MF_OWNERDRAW,
+    HICON, HMENU, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MF_CHECKED, MF_OWNERDRAW,
     MessageBoxW, MSG, MENUINFO, MIM_APPLYTOSUBMENUS, MIM_BACKGROUND,
     PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow,
     SetMenuInfo, SetWindowsHookExW, UnhookWindowsHookEx, CallNextHookEx,
@@ -95,8 +95,8 @@ struct AppState {
     /// 最近一次系统位置 API 返回的细分原因("Disabled" / "NotAvailable" 等)，
     /// 由 ensure_coords 后台线程在 Err 时填充，用于 UI 给出针对性提示。
     location_status: Option<String>,
-    /// 托盘窗口句柄，用于后台线程发消息通知刷新
-    tray_hwnd: Option<HWND>,
+    /// 托盘窗口句柄（存为 isize 以满足 Send + Sync），用于后台线程发消息通知刷新
+    tray_hwnd: Option<isize>,
     /// 手动覆盖：用户在 sun/schedule 自动模式下手动切过主题时，记录"自动化当时想要的主题"。
     /// 只要自动化想要的主题未变，就尊重手动选择、不强制切回；到下一个自动切换边界再恢复。
     manual_desired: Option<Theme>,
@@ -134,7 +134,7 @@ fn main() -> anyhow::Result<()> {
             let cap = widestring("WinTheme Auto");
             const MB_ICONINFORMATION: u32 = 0x40;
             const MB_OK: u32 = 0x0;
-            MessageBoxW(0, msg.as_ptr(), cap.as_ptr(), MB_OK | MB_ICONINFORMATION);
+            MessageBoxW(ptr::null_mut(), msg.as_ptr(), cap.as_ptr(), MB_OK | MB_ICONINFORMATION);
             std::process::exit(0);
         }
         // 保持 held 句柄在进程生命周期内不释放，作为单实例锁
@@ -242,7 +242,7 @@ fn run_event_loop() -> anyhow::Result<()> {
         wc.lpfnWndProc = Some(wnd_proc);
         wc.hInstance = hinst;
         wc.lpszClassName = class_name.as_ptr();
-        wc.hCursor = LoadCursorW(0, IDC_ARROW);
+        wc.hCursor = LoadCursorW(ptr::null_mut(), IDC_ARROW);
         wc.hbrBackground = win_brush() as _;
         if RegisterClassW(&wc) == 0 {
             log("RegisterClassW 失败");
@@ -260,7 +260,7 @@ fn run_event_loop() -> anyhow::Result<()> {
             | 0x04000000  // WS_CLIPSIBLINGS
             | if IS_MAIN_WINDOW.load(Ordering::Relaxed) { 0x10000000 } else { 0 }; // WS_VISIBLE 仅 GUI 模式
         let ex_style: u32 = if IS_MAIN_WINDOW.load(Ordering::Relaxed) { 0x00040000 } else { 0 }; // WS_EX_APPWINDOW 仅 GUI 模式
-        let (style, ex_style, parent, w, h) = (style, ex_style, 0isize, win_w, win_h);
+        let (style, ex_style, parent, w, h) = (style, ex_style, ptr::null_mut(), win_w, win_h);
         let hwnd = CreateWindowExW(
             ex_style,
             class_name.as_ptr(),
@@ -271,16 +271,16 @@ fn run_event_loop() -> anyhow::Result<()> {
             w,
             h,
             parent,
-            0,
+            ptr::null_mut(),
             hinst,
             ptr::null(),
         );
-        if hwnd == 0 {
+        if hwnd.is_null() {
             log("创建窗口失败，回退到无托盘模式");
             return run_headless();
         }
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+        while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -302,7 +302,7 @@ unsafe extern "system" fn wnd_proc(
             Shell_NotifyIconW(NIM_ADD, &mut nid);
             if let Some(s) = APP_STATE.get() {
                 if let Ok(mut st) = s.lock() {
-                    st.tray_hwnd = Some(hwnd);
+                    st.tray_hwnd = Some(hwnd as isize);
                 }
             }
             let secs = APP_STATE
@@ -337,31 +337,31 @@ unsafe extern "system" fn wnd_proc(
         }
         // 静态文本：与应用主题一致(去掉灰底矩形，文字同主题)
         0x0138 => { // WM_CTLCOLORSTATIC
-            let hdc = _wparam as isize;
+            let hdc = _wparam as HDC;
             SetBkMode(hdc, 2); // OPAQUE
             SetBkColor(hdc, bg_color());
             SetTextColor(hdc, text_color());
-            win_brush()
+            win_brush() as LRESULT
         }
         // 复选框/单选标签：文字跟随主题(否则深色模式下仍是黑字)
         0x0135 => { // WM_CTLCOLORBTN
-            let hdc = _wparam as isize;
+            let hdc = _wparam as HDC;
             SetBkMode(hdc, 2); // OPAQUE
             SetBkColor(hdc, bg_color());
             SetTextColor(hdc, text_color());
-            win_brush()
+            win_brush() as LRESULT
         }
         // 输入框：与应用主题一致
         0x0133 => { // WM_CTLCOLOREDIT
-            let hdc = _wparam as isize;
+            let hdc = _wparam as HDC;
             SetBkMode(hdc, 2); // OPAQUE
             SetBkColor(hdc, edit_color());
             SetTextColor(hdc, edit_text_color());
-            edit_brush()
+            edit_brush() as LRESULT
         }
         // 窗口背景擦除：与应用主题一致的背景
         0x0014 => { // WM_ERASEBKGND
-            let hdc = _wparam as isize;
+            let hdc = _wparam as HDC;
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             FillRect(hdc, &rc, win_brush());
@@ -402,7 +402,7 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER if _wparam == TIMER_SUBMENU => {
             // 子复选框展开/收起动画：每帧推进进度并只重绘该控件
             let h = GetDlgItem(hwnd, gui::ID_CHK_START_MINIMIZED as i32);
-            if h == 0 {
+            if h.is_null() {
                 KillTimer(hwnd, TIMER_SUBMENU);
                 SUB_ANIM_ACTIVE.store(false, Ordering::Relaxed);
                 return 0;
@@ -552,8 +552,8 @@ unsafe extern "system" fn wnd_proc(
             Shell_NotifyIconW(NIM_DELETE, &mut nid);
             {
                 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
-                let font = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as isize;
-                if font != 0 {
+                let font = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HGDIOBJ;
+                if !font.is_null() {
                     DeleteObject(font);
                 }
             }
@@ -628,12 +628,12 @@ fn edit_text_color() -> u32 {
 }
 
 /// 按主题缓存的窗口画刷(主题切换时由 invalidate_theme_brushes 释放并重建)。
-fn win_brush() -> isize {
+fn win_brush() -> HBRUSH {
     ensure_brush(&BG_BRUSH, bg_color())
 }
 
 /// 按主题缓存的输入框画刷。
-fn edit_brush() -> isize {
+fn edit_brush() -> HBRUSH {
     ensure_brush(&EDIT_BRUSH, edit_color())
 }
 
@@ -641,15 +641,15 @@ fn edit_brush() -> isize {
 static BG_BRUSH: std::sync::Mutex<Option<isize>> = std::sync::Mutex::new(None);
 static EDIT_BRUSH: std::sync::Mutex<Option<isize>> = std::sync::Mutex::new(None);
 
-fn ensure_brush(slot: &'static std::sync::Mutex<Option<isize>>, color: u32) -> isize {
+fn ensure_brush(slot: &'static std::sync::Mutex<Option<isize>>, color: u32) -> HBRUSH {
     let mut g = slot.lock().unwrap();
     if let Some(h) = *g {
         if h != 0 {
-            return h;
+            return h as HBRUSH;
         }
     }
     let h = unsafe { CreateSolidBrush(color) };
-    *g = Some(h);
+    *g = Some(h as isize);
     h
 }
 
@@ -658,7 +658,7 @@ unsafe fn invalidate_theme_brushes() {
     if let Ok(mut g) = BG_BRUSH.lock() {
         if let Some(h) = *g {
             if h != 0 {
-                DeleteObject(h);
+                DeleteObject(h as HGDIOBJ);
             }
         }
         *g = None;
@@ -666,7 +666,7 @@ unsafe fn invalidate_theme_brushes() {
     if let Ok(mut g) = EDIT_BRUSH.lock() {
         if let Some(h) = *g {
             if h != 0 {
-                DeleteObject(h);
+                DeleteObject(h as HGDIOBJ);
             }
         }
         *g = None;
@@ -889,8 +889,8 @@ unsafe fn apply_app_icon(hwnd: HWND) {
     let small = icon::load_icon((16.0 * k).round() as i32);
     let big = icon::load_icon((32.0 * k).round() as i32);
     // wParam = 图标类型，lParam = HICON
-    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small);
-    SendMessageW(hwnd, WM_SETICON, ICON_BIG, big);
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small as LPARAM);
+    SendMessageW(hwnd, WM_SETICON, ICON_BIG, big as LPARAM);
 }
 
 /// 让标题栏跟随当前主题(深色标题栏 / 浅色标题栏)。
@@ -915,9 +915,10 @@ unsafe fn apply_titlebar_theme(hwnd: HWND) {
 /// PerMonitorV2 DPI 感知。Win10 1703+ 的 user32 才有 SetProcessDpiAwarenessContext，
 /// 直接 import 会让旧版 Win10 因"找不到入口点"而**加载失败**。这里动态获取，缺失则交给 manifest 兜底。
 unsafe fn enable_per_monitor_v2() {
-    type FnSetProcessDpiAwarenessContext = unsafe extern "system" fn(isize) -> i32;
+    type FnSetProcessDpiAwarenessContext =
+        unsafe extern "system" fn(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT) -> i32;
     let dll = LoadLibraryW(widestring("user32.dll").as_ptr());
-    if dll == 0 {
+    if dll.is_null() {
         return;
     }
     let proc = GetProcAddress(dll, b"SetProcessDpiAwarenessContext\0".as_ptr() as PCSTR);
@@ -937,7 +938,7 @@ unsafe fn enable_dark_mode() {
 unsafe fn set_preferred_app_mode(mode: u32) {
     type SetPreferredAppMode = unsafe extern "system" fn(u32) -> u32;
     let dll = LoadLibraryW(widestring("uxtheme.dll").as_ptr());
-    if dll == 0 {
+    if dll.is_null() {
         return;
     }
     let proc = GetProcAddress(dll, b"SetPreferredAppMode\0".as_ptr() as PCSTR);
@@ -949,9 +950,9 @@ unsafe fn set_preferred_app_mode(mode: u32) {
 
 /// 让指定窗口的深色模式生效(AllowDarkModeForWindow)。`on` 跟随应用当前主题。
 unsafe fn allow_dark_window(hwnd: HWND, on: bool) {
-    type AllowDark = unsafe extern "system" fn(isize, u32) -> u32;
+    type AllowDark = unsafe extern "system" fn(HWND, u32) -> u32;
     let dll = LoadLibraryW(widestring("uxtheme.dll").as_ptr());
-    if dll == 0 {
+    if dll.is_null() {
         return;
     }
     let proc = GetProcAddress(dll, b"AllowDarkModeForWindow\0".as_ptr() as PCSTR);
@@ -970,7 +971,7 @@ unsafe fn allow_dark_window(hwnd: HWND, on: bool) {
 unsafe fn flush_menu_themes() {
     type FlushMenuThemes = unsafe extern "system" fn() -> i32;
     let dll = LoadLibraryW(widestring("uxtheme.dll").as_ptr());
-    if dll == 0 {
+    if dll.is_null() {
         return;
     }
     let proc = GetProcAddress(dll, b"FlushMenuThemes\0".as_ptr() as PCSTR);
@@ -1021,7 +1022,7 @@ unsafe fn save_schedule_time_from_edits(hwnd: HWND) {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetDlgItem;
     let light_h = GetDlgItem(hwnd, gui::ID_EDIT_LIGHT as i32);
     let dark_h = GetDlgItem(hwnd, gui::ID_EDIT_DARK as i32);
-    if light_h == 0 || dark_h == 0 {
+    if light_h.is_null() || dark_h.is_null() {
         return;
     }
     let mut buf1 = [0u16; 16];
@@ -1122,9 +1123,9 @@ unsafe fn show_about_dialog(parent: HWND) {
         0x80C80000 | 0x10000000, // WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE
         x, y, ww, wh,
         parent,
-        0, hinst, ptr::null(),
+        ptr::null_mut(), hinst, ptr::null(),
     );
-    if hwnd == 0 {
+    if hwnd.is_null() {
         log("show_about_dialog: CreateWindowExW 失败");
         return;
     }
@@ -1142,7 +1143,7 @@ unsafe fn register_about_class() -> u16 {
     wc.lpfnWndProc = Some(about_wnd_proc);
     wc.hInstance = hinst;
     wc.lpszClassName = class_name.as_ptr();
-    wc.hCursor = LoadCursorW(0, IDC_ARROW);
+    wc.hCursor = LoadCursorW(ptr::null_mut(), IDC_ARROW);
     wc.hbrBackground = win_brush() as _;
     RegisterClassW(&wc)
 }
@@ -1175,13 +1176,13 @@ unsafe extern "system" fn about_wnd_proc(
                 0x40000000 | 0x10000000 | 0x00010000 | 0x0000000B, // WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW
                 x, y, btn_w, btn_h,
                 hwnd,
-                ID_OK as isize,
+                ID_OK as usize as HMENU,
                 hinst,
                 ptr::null(),
             );
             // 复用主窗口 UI 字体
             let f = crate::gui::ui_font(scale);
-            if f != 0 {
+            if !f.is_null() {
                 use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
                 use windows_sys::Win32::Foundation::WPARAM;
                 SendMessageW(btn, WM_SETFONT, f as WPARAM, 1);
@@ -1247,7 +1248,7 @@ unsafe extern "system" fn about_wnd_proc(
         }
          0x0020 /* WM_SETCURSOR */ => {
             if about_link_hit(hwnd) {
-                SetCursor(LoadCursorW(0, IDC_HAND));
+                SetCursor(LoadCursorW(ptr::null_mut(), IDC_HAND));
                 return 1;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1284,7 +1285,7 @@ unsafe fn paint_about(hwnd: HWND) {
     };
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
-    if hdc == 0 {
+    if hdc.is_null() {
         return;
     }
     let rc = get_window_rect_content(hwnd);
@@ -1292,7 +1293,7 @@ unsafe fn paint_about(hwnd: HWND) {
     FillRect(hdc, &rc, win_brush());
     // 按 DPI 缩放文字(选统一 UI 字体)与布局，避免高分屏下溢出
     let scale = gui::dpi_scale_for_window(hwnd);
-    let old_font = SelectObject(hdc, gui::ui_font(scale));
+    let old_font = SelectObject(hdc, gui::ui_font(scale) as HGDIOBJ);
     let version = env!("CARGO_PKG_VERSION");
     let commit = build_commit();
     // 文字：先居中标题("WinTheme Auto")，再列各字段
@@ -1399,7 +1400,7 @@ unsafe fn about_link_hit(hwnd: HWND) -> bool {
 unsafe fn open_url(url: &str) {
     let verb_us: Vec<u16> = widestring("open");
     let url_w: Vec<u16> = widestring(url);
-    ShellExecuteW(0, verb_us.as_ptr(), url_w.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL);
+    ShellExecuteW(ptr::null_mut(), verb_us.as_ptr(), url_w.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL);
 }
 
 /// 取指定复选框当前是否勾选(读自维护的状态)。
@@ -1427,7 +1428,7 @@ unsafe fn toggle_checkbox(hwnd: HWND, id: u32) {
         _ => {}
     }
     let h = GetDlgItem(hwnd, id as i32);
-    if h != 0 {
+    if !h.is_null() {
         SendMessageW(h, BM_SETCHECK, if new { BST_CHECKED } else { 0 }, 0);
         // 局部重绘复选框本身(不整窗刷新)，并同步上屏，避免点击反馈被后续 I/O 拖慢
         InvalidateRect(h, ptr::null(), 1);
@@ -1446,7 +1447,7 @@ unsafe fn sync_sub_checkbox_visibility(hwnd: HWND) {
         .map(|st| st.cfg.auto_start)
         .unwrap_or(false);
     let h = GetDlgItem(hwnd, gui::ID_CHK_START_MINIMIZED as i32);
-    if h == 0 {
+    if h.is_null() {
         return;
     }
     let animating = SUB_ANIM_ACTIVE.load(Ordering::Relaxed);
@@ -1645,10 +1646,10 @@ unsafe extern "system" fn menu_cbt_hook(code: i32, wparam: WPARAM, lparam: LPARA
         let n = GetClassNameW(hwnd, cls.as_mut_ptr(), 8) as usize;
         const MENU_CLASS: [u16; 6] = [0x23, 0x33, 0x32, 0x37, 0x36, 0x38]; // "#32768"
         if n >= 6 && cls[..6] == MENU_CLASS {
-            MENU_HWND.store(hwnd, Ordering::SeqCst);
+            MENU_HWND.store(hwnd as isize, Ordering::SeqCst);
         }
     }
-    CallNextHookEx(0, code, wparam, lparam)
+    CallNextHookEx(ptr::null_mut(), code, wparam, lparam)
 }
 
 /// 给菜单窗口设置 Win11 圆角。DWM 在菜单窗口刚创建(HCBT_CREATEWND)时还未接管它，
@@ -1713,7 +1714,7 @@ unsafe fn show_menu(hwnd: HWND) {
     }
 
     let menu = CreatePopupMenu();
-    if menu == 0 {
+    if menu.is_null() {
         return;
     }
     {
@@ -1747,7 +1748,7 @@ unsafe fn show_menu(hwnd: HWND) {
 
     // CBT 钩子抓菜单窗口(#32768)设置 DWM 圆角；菜单关闭后卸钩并恢复主题模式
     MENU_HWND.store(0, Ordering::SeqCst);
-    let hook = SetWindowsHookExW(WH_CBT, Some(menu_cbt_hook), 0, GetCurrentThreadId());
+    let hook = SetWindowsHookExW(WH_CBT, Some(menu_cbt_hook), ptr::null_mut(), GetCurrentThreadId());
     apply_menu_rounding();
 
     // 经典托盘菜单模式(KB135788)：先 SetForegroundWindow，TrackPopupMenu 才能在
@@ -1762,7 +1763,7 @@ unsafe fn show_menu(hwnd: HWND) {
         0, hwnd,
         std::ptr::null(),
     );
-    if hook != 0 {
+    if !hook.is_null() {
         UnhookWindowsHookEx(hook);
     }
     set_preferred_app_mode(1); // 恢复 AllowDark(跟随系统)
@@ -1795,17 +1796,17 @@ unsafe fn measure_menu_item(lparam: LPARAM) -> LRESULT {
     }
     mis.itemHeight = menu_item_height();
     // 文字宽度：用大号菜单字体算
-    let hdc = GetDC(0);
-    if hdc == 0 {
+    let hdc = GetDC(ptr::null_mut());
+    if hdc.is_null() {
         mis.itemWidth = 220;
         return 1;
     }
-    let prev_font = SelectObject(hdc, menu_font());
+    let prev_font = SelectObject(hdc, menu_font() as HGDIOBJ);
     let text_w: Vec<u16> = items[idx].text.encode_utf16().collect();
     let mut size = SIZE { cx: 0, cy: 0 };
     GetTextExtentPoint32W(hdc, text_w.as_ptr(), text_w.len() as i32, &mut size);
     SelectObject(hdc, prev_font);
-    ReleaseDC(0, hdc);
+    ReleaseDC(ptr::null_mut(), hdc);
     // 左内边距 + ✓ 列 + 间隙 + 右内边距(全部随 DPI 缩放)；size.cx 是 i32，统一在 i32 里算
     mis.itemWidth =
         (size.cx + (14.0 * k).round() as i32 * 2 + (20.0 * k).round() as i32 + (6.0 * k).round() as i32) as u32;
@@ -1816,8 +1817,8 @@ unsafe fn measure_menu_item(lparam: LPARAM) -> LRESULT {
 fn menu_font() -> windows_sys::Win32::Graphics::Gdi::HFONT {
     use std::sync::OnceLock;
     use windows_sys::Win32::Graphics::Gdi::{CreateFontW, HFONT};
-    static F: OnceLock<HFONT> = OnceLock::new();
-    *F.get_or_init(|| unsafe {
+    static F: OnceLock<usize> = OnceLock::new();
+    (*F.get_or_init(|| unsafe {
         let k = gui::dpi_scale_for_system();
         let name = widestring("Microsoft YaHei UI");
         CreateFontW(
@@ -1835,8 +1836,8 @@ fn menu_font() -> windows_sys::Win32::Graphics::Gdi::HFONT {
             0,
             0,
             name.as_ptr(),
-        )
-    })
+        ) as usize
+    })) as HFONT
 }
 
 /// 菜单项高度(随 DPI 缩放)。
@@ -2019,7 +2020,7 @@ unsafe fn open_config() {
     let path_w: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
     let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
     ShellExecuteW(
-        0, // hwnd 是 isize 句柄，空句柄传 0
+        ptr::null_mut(),
         verb.as_ptr(),
         path_w.as_ptr(),
         ptr::null(),
@@ -2035,7 +2036,7 @@ unsafe fn open_windows_location_settings() {
     let uri_w: Vec<u16> = uri.encode_utf16().chain(std::iter::once(0)).collect();
     let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
     let result = ShellExecuteW(
-        0,
+        ptr::null_mut(),
         verb.as_ptr(),
         uri_w.as_ptr(),
         ptr::null(),
@@ -2069,14 +2070,14 @@ unsafe fn nid_base(hwnd: HWND) -> NOTIFYICONDATAW {
 /// 首次调用时加载并缓存托盘 HICON(16x16)。
 /// 注意：进程退出时不主动 DestroyIcon--Windows 会自动清理；显式 DestroyIcon
 /// 需要 HICON 是可变，且要保证不与之后 nid_base 的缓存句柄冲突。
-fn tray_hicon() -> isize {
+fn tray_hicon() -> HICON {
     use std::sync::OnceLock;
-    static ICON: OnceLock<isize> = OnceLock::new();
-    *ICON.get_or_init(|| {
+    static ICON: OnceLock<usize> = OnceLock::new();
+    (*ICON.get_or_init(|| {
         let k = gui::dpi_scale_for_system();
         let size = (16.0_f64 * k).round() as i32;
-        unsafe { icon::load_icon(size.max(16)) }
-    })
+        unsafe { icon::load_icon(size.max(16)) as usize }
+    })) as HICON
 }
 
 unsafe fn update_tooltip(hwnd: HWND) {
@@ -2138,7 +2139,7 @@ fn tick(state: &mut AppState) -> anyhow::Result<()> {
     if current != desired {
         theme::set_theme(desired)?;
         if let Some(h) = state.tray_hwnd {
-            notify_theme_changed(h, desired == Theme::Dark);
+            notify_theme_changed(h as HWND, desired == Theme::Dark);
         }
         log(&format!("主题已切换为 {:?}", desired));
         sync_night_light(&state.cfg, desired);
@@ -2244,7 +2245,7 @@ fn ensure_coords(state: &mut AppState) -> anyhow::Result<(f64, f64)> {
                 // 通知主线程立即刷新(不等待下一个定时 tick)
                 if let Some(hwnd) = st.tray_hwnd {
                     unsafe {
-                        PostMessageW(hwnd, MSG_REFRESH, 0, 0);
+                        PostMessageW(hwnd as HWND, MSG_REFRESH, 0, 0);
                     }
                 }
             }

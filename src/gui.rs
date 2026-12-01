@@ -110,10 +110,10 @@ pub fn dpi_scale_for_window(hwnd: HWND) -> f64 {
 }
 
 // ---- 控件字体：统一用微软雅黑，大小随 DPI 缩放，避免默认小字体 ----
-static UI_FONT: OnceLock<HFONT> = OnceLock::new();
+static UI_FONT: OnceLock<usize> = OnceLock::new();
 
 pub fn ui_font(k: f64) -> HFONT {
-    *UI_FONT.get_or_init(|| unsafe {
+    (*UI_FONT.get_or_init(|| unsafe {
         CreateFontW(
             ((18.0 * k).round()) as i32, // 字高（像素，随 DPI 缩放）
             0,
@@ -129,18 +129,18 @@ pub fn ui_font(k: f64) -> HFONT {
             0,
             0,
             w("Microsoft YaHei UI").as_ptr(),
-        )
-    })
+        ) as usize
+    })) as HFONT
 }
 
 /// 给子控件应用统一的 UI 字体。
 unsafe fn apply_ui_font(parent: HWND, control: HWND) {
-    if control == 0 {
+    if control.is_null() {
         return;
     }
     let k = dpi_scale_for_window(parent);
     let f = ui_font(k);
-    if f != 0 {
+    if !f.is_null() {
         use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
         use windows_sys::Win32::Foundation::WPARAM;
         SendMessageW(control, WM_SETFONT, f as WPARAM, 1);
@@ -367,13 +367,13 @@ pub unsafe fn populate_main_window(parent: HWND, hinst: HINSTANCE) {
 
     // 给大字体标签设字体
     let theme_lbl = GetDlgItem(parent, ID_LBL_THEME as i32);
-    if theme_lbl != 0 && title_font != 0 {
+    if !theme_lbl.is_null() && !title_font.is_null() {
         use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
         use windows_sys::Win32::Foundation::WPARAM;
         SendMessageW(theme_lbl, WM_SETFONT, title_font as WPARAM, 1);
     }
     // 把 title_font 句柄存到窗口 GWLP_USERDATA，窗口销毁时 DeleteObject
-    if title_font != 0 {
+    if !title_font.is_null() {
         use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
         SetWindowLongPtrW(parent, raw::GWLP_USERDATA, title_font as isize);
     }
@@ -402,7 +402,7 @@ unsafe fn make_static(
         cx,
         cy,
         parent,
-        id as isize,
+        id as usize as windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
         hinst,
         ptr::null(),
     );
@@ -434,7 +434,7 @@ unsafe fn make_button(
         cx,
         cy,
         parent,
-        id as isize,
+        id as usize as windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
         hinst,
         ptr::null(),
     );
@@ -469,12 +469,12 @@ unsafe fn make_checkbox(
         cx,
         cy,
         parent,
-        id as isize,
+        id as usize as windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
         hinst,
         ptr::null(),
     );
     apply_ui_font(parent, h);
-    if h != 0 {
+    if !h.is_null() {
         use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
         let w: usize = if checked { BST_CHECKED } else { 0 };
         SendMessageW(h, BM_SETCHECK, w, 0);
@@ -505,7 +505,7 @@ unsafe fn make_edit(
         cx,
         cy,
         parent,
-        id as isize,
+        id as usize as windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
         hinst,
         ptr::null(),
     );
@@ -545,7 +545,7 @@ pub unsafe fn refresh_main_window(hwnd: HWND) {
     if let Some(icon_h) = hwnd_opt(hwnd, ID_LBL_ICON) {
         let k = dpi_scale_for_window(hwnd);
         let hicon = icon::load_icon((48.0 * k).round() as i32);
-        if hicon != 0 {
+        if !hicon.is_null() {
             use windows_sys::Win32::Foundation::WPARAM;
             use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
             SendMessageW(icon_h, raw::STM_SETICON, hicon as WPARAM, 0);
@@ -686,17 +686,17 @@ pub unsafe fn refresh_main_window(hwnd: HWND) {
     let dark_h = GetDlgItem(hwnd, ID_EDIT_DARK as i32);
     let save_h = GetDlgItem(hwnd, ID_BTN_SAVE_TIME as i32);
     let enable = mode == "schedule";
-    if light_h != 0 {
+    if !light_h.is_null() {
         send_message_enable(light_h, enable);
         let s = w(&cfg.light_time);
         SetWindowTextW(light_h, s.as_ptr());
     }
-    if dark_h != 0 {
+    if !dark_h.is_null() {
         send_message_enable(dark_h, enable);
         let s = w(&cfg.dark_time);
         SetWindowTextW(dark_h, s.as_ptr());
     }
-    if save_h != 0 {
+    if !save_h.is_null() {
         send_message_enable(save_h, enable);
     }
 
@@ -719,7 +719,7 @@ unsafe fn send_message_enable(h: HWND, enable: bool) {
 
 fn hwnd_opt(parent: HWND, id: u32) -> Option<HWND> {
     let h = unsafe { GetDlgItem(parent, id as i32) };
-    if h == 0 {
+    if h.is_null() {
         None
     } else {
         Some(h)
