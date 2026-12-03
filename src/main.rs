@@ -41,7 +41,7 @@ use state::{
     APP_STATE, AppState, CHK_AUTOSTART, CHK_NIGHT_LIGHT, CHK_NOTIFICATIONS, CHK_START_MINIMIZED,
     CoordsSource, IS_MAIN_WINDOW, MSG_REFRESH, NOTIFIER, SUB_ANIM_ACTIVE, SUB_ANIM_FRAME,
     SUB_ANIM_FRAMES, SUB_ANIM_SHOWING, TIMER_MAIN, TIMER_SUBMENU, TIMER_UI_ANIM, chk_state,
-    fetch_system_timezone, flip_chk_state, log, normalize_hm_input, parse_hm, tick,
+    fetch_system_timezone, flip_chk_state, log, normalize_hm_input, parse_hm, tick_unlocked,
 };
 use theme_ui::{
     bg_color, card_brush, card_color, draw_owner_button, draw_owner_toggle, edit_brush, edit_color,
@@ -139,10 +139,7 @@ fn main() -> anyhow::Result<()> {
 
 fn run_headless() -> anyhow::Result<()> {
     loop {
-        if let Some(s) = APP_STATE.get()
-            && let Ok(mut st) = s.lock()
-            && let Err(e) = tick(&mut st)
-        {
+        if let Err(e) = tick_unlocked() {
             log(&format!("tick 错误: {e}"));
         }
         let secs = APP_STATE
@@ -241,10 +238,7 @@ unsafe fn show_or_toggle_main_window(hwnd: HWND) {
 }
 
 unsafe fn run_tick_and_refresh(hwnd: HWND) {
-    if let Some(s) = APP_STATE.get()
-        && let Ok(mut st) = s.lock()
-        && let Err(e) = tick(&mut st)
-    {
+    if let Err(e) = tick_unlocked() {
         log(&format!("tick 错误: {e}"));
     }
     unsafe { refresh_ui(hwnd) };
@@ -285,10 +279,7 @@ unsafe extern "system" fn wnd_proc(
                 gui::populate_main_window(hwnd, hinst);
                 apply_app_icon(hwnd);
 
-                if let Some(s) = APP_STATE.get()
-                    && let Ok(mut st) = s.lock()
-                    && let Err(e) = tick(&mut st)
-                {
+                if let Err(e) = tick_unlocked() {
                     log(&format!("tick 错误: {e}"));
                 }
                 apply_titlebar_and_corners(hwnd, is_dark());
@@ -523,8 +514,8 @@ unsafe fn switch_mode(hwnd: HWND, new_mode: &str) {
         st.manual_desired = None;
         let _ = config::save(&st.cfg);
         log(&format!("模式 -> {new_mode}"));
-        let _ = tick(&mut st);
     }
+    let _ = tick_unlocked();
     trigger_mode_anims(new_mode);
     unsafe {
         SetTimer(hwnd, TIMER_UI_ANIM, 16, None);
@@ -598,8 +589,8 @@ unsafe fn save_schedule_time_from_edits(hwnd: HWND) {
             st.cfg.light_time = s1.clone();
             st.cfg.dark_time = s2.clone();
             let _ = config::save(&st.cfg);
-            let _ = tick(&mut st);
         }
+        let _ = tick_unlocked();
         log(&format!("定时已更新: 浅色={s1} 深色={s2}"));
     }
 }

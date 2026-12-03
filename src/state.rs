@@ -181,7 +181,14 @@ pub fn notify_theme_changed(hwnd: HWND, is_dark: bool) {
     log(label);
 }
 
-pub fn tick(state: &mut AppState) -> anyhow::Result<()> {
+pub struct PendingThemeChange {
+    pub desired: Theme,
+    pub tray_hwnd: Option<isize>,
+    pub night_light: bool,
+}
+
+/// 在持有 APP_STATE 锁时仅计算是否需要切换主题，不执行 Win32 广播或通知。
+pub fn plan_tick(state: &mut AppState) -> anyhow::Result<Option<PendingThemeChange>> {
     if let Ok(tz) = fetch_system_timezone()
         && state.tz_offset_hours != Some(tz)
     {
@@ -195,18 +202,48 @@ pub fn tick(state: &mut AppState) -> anyhow::Result<()> {
     let desired = evaluate(state)?;
     if let Some(prev) = state.manual_desired {
         if desired == prev {
-            return Ok(());
+            return Ok(None);
         }
         state.manual_desired = None;
     }
     let current = theme::get_theme().unwrap_or(desired);
     if current != desired {
-        theme::set_theme(desired)?;
-        if let Some(h) = state.tray_hwnd {
-            notify_theme_changed(h as HWND, desired == Theme::Dark);
-        }
-        log(&format!("主题已切换为 {desired:?}"));
-        sync_night_light(&state.cfg, desired);
+        Ok(Some(PendingThemeChange {
+            desired,
+            tray_hwnd: state.tray_hwnd,
+            night_light: state.cfg.night_light,
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+/// 在不持有 APP_STATE 锁的情况下执行主题切换、通知与夜间模式同步。
+pub fn apply_theme_change(change: PendingThemeChange) -> anyhow::Result<()> {
+    theme::set_theme(change.desired)?;
+    if let Some(h) = change.tray_hwnd {
+        notify_theme_changed(h as HWND, change.desired == Theme::Dark);
+    }
+    log(&format!("主题已切换为 {:?}", change.desired));
+    if change.night_light {
+        let _ = nightlight::set_enabled(change.desired == Theme::Dark);
+    }
+    Ok(())
+}
+
+/// 评估状态并在释放 APP_STATE 锁后应用主题切换，避免消息重入死锁。
+pub fn tick_unlocked() -> anyhow::Result<()> {
+    let pending = {
+        let Some(s) = APP_STATE.get() else {
+            return Ok(());
+        };
+        let Ok(mut st) = s.lock() else {
+            return Ok(());
+        };
+        plan_tick(&mut st)?
+    };
+    if let Some(change) = pending {
+        apply_theme_change(change)?;
     }
     Ok(())
 }

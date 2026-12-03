@@ -26,19 +26,21 @@ pub fn set_theme(theme: Theme) -> io::Result<()> {
     key.set_value("SystemUsesLightTheme", &use_light)?;
     drop(key);
 
-    // 通知系统重新加载颜色方案（ImmersiveColorSet）。
-    let param: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
-    unsafe {
-        SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            0,
-            param.as_ptr() as LPARAM,
-            SMTO_ABORTIFHUNG,
-            100,
-            std::ptr::null_mut::<usize>(), // lpdwresult 是 *mut usize
-        );
-    }
+    // 异步广播通知系统重新加载颜色方案（ImmersiveColorSet），避免在 UI 线程上阻塞或触发同步重入。
+    std::thread::spawn(|| {
+        let param: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                param.as_ptr() as LPARAM,
+                SMTO_ABORTIFHUNG,
+                100,
+                std::ptr::null_mut::<usize>(), // lpdwresult 是 *mut usize
+            );
+        }
+    });
     Ok(())
 }
 

@@ -421,8 +421,6 @@ pub unsafe fn draw_menu_item(lparam: LPARAM) -> LRESULT {
 }
 
 pub unsafe fn handle_menu_cmd(hwnd: HWND, id: u32) {
-    let s = APP_STATE.get().unwrap().lock().unwrap();
-    let mut s = s;
     match id {
         ID_TOGGLE => {
             let next = match theme::get_theme() {
@@ -433,41 +431,60 @@ pub unsafe fn handle_menu_cmd(hwnd: HWND, id: u32) {
                 log(&format!("切换主题失败: {e}"));
             } else {
                 crate::state::notify_theme_changed(hwnd, next == Theme::Dark);
+                let mut s = APP_STATE.get().unwrap().lock().unwrap();
                 sync_night_light(&s.cfg, next);
                 mark_manual_override(&mut s);
             }
         }
         ID_LIGHT => {
-            let _ = theme::set_theme(Theme::Light);
-            crate::state::notify_theme_changed(hwnd, false);
-            sync_night_light(&s.cfg, Theme::Light);
-            mark_manual_override(&mut s);
+            if let Err(e) = theme::set_theme(Theme::Light) {
+                log(&format!("切换浅色主题失败: {e}"));
+            } else {
+                crate::state::notify_theme_changed(hwnd, false);
+                let mut s = APP_STATE.get().unwrap().lock().unwrap();
+                sync_night_light(&s.cfg, Theme::Light);
+                mark_manual_override(&mut s);
+            }
         }
         ID_DARK => {
-            let _ = theme::set_theme(Theme::Dark);
-            crate::state::notify_theme_changed(hwnd, true);
-            sync_night_light(&s.cfg, Theme::Dark);
-            mark_manual_override(&mut s);
+            if let Err(e) = theme::set_theme(Theme::Dark) {
+                log(&format!("切换深色主题失败: {e}"));
+            } else {
+                crate::state::notify_theme_changed(hwnd, true);
+                let mut s = APP_STATE.get().unwrap().lock().unwrap();
+                sync_night_light(&s.cfg, Theme::Dark);
+                mark_manual_override(&mut s);
+            }
         }
         ID_MODE_SUN => {
-            s.cfg.mode = "sun".into();
-            s.manual_desired = None;
-            let _ = config::save(&s.cfg);
-            let _ = crate::state::tick(&mut s);
+            {
+                let mut s = APP_STATE.get().unwrap().lock().unwrap();
+                s.cfg.mode = "sun".into();
+                s.manual_desired = None;
+                let _ = config::save(&s.cfg);
+            }
+            if let Err(e) = crate::state::tick_unlocked() {
+                log(&format!("tick 错误: {e}"));
+            }
         }
         ID_MODE_SCHED => {
-            s.cfg.mode = "schedule".into();
-            s.manual_desired = None;
-            let _ = config::save(&s.cfg);
-            let _ = crate::state::tick(&mut s);
+            {
+                let mut s = APP_STATE.get().unwrap().lock().unwrap();
+                s.cfg.mode = "schedule".into();
+                s.manual_desired = None;
+                let _ = config::save(&s.cfg);
+            }
+            if let Err(e) = crate::state::tick_unlocked() {
+                log(&format!("tick 错误: {e}"));
+            }
         }
         ID_OFF => {
+            let mut s = APP_STATE.get().unwrap().lock().unwrap();
             s.cfg.mode = "off".into();
             s.manual_desired = None;
             let _ = config::save(&s.cfg);
         }
         ID_CHECK => {
-            drop(s);
             refresh_all_state();
             unsafe { update_tooltip(hwnd) };
             return;
@@ -477,7 +494,6 @@ pub unsafe fn handle_menu_cmd(hwnd: HWND, id: u32) {
         },
         _ => {}
     }
-    drop(s);
     unsafe { update_tooltip(hwnd) };
 }
 
@@ -501,10 +517,7 @@ pub fn refresh_all_state() {
     if cache_path.exists() {
         let _ = std::fs::remove_file(&cache_path);
     }
-    if let Some(s) = APP_STATE.get()
-        && let Ok(mut st) = s.lock()
-        && let Err(e) = crate::state::tick(&mut st)
-    {
+    if let Err(e) = crate::state::tick_unlocked() {
         log(&format!("tick 错误: {e}"));
     }
     log("已触发时区 + 位置刷新");
