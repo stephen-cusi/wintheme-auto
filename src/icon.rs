@@ -87,13 +87,15 @@ pub unsafe fn load_icon(cx: i32) -> HICON {
         Some(i) => i,
         None => return std::ptr::null_mut(),
     };
-    CreateIconFromResourceEx(
-        img.bytes.as_ptr(),
-        img.bytes.len() as u32,
-        1,            // fIcon = TRUE
-        0x00030000,   // dwVer
-        cx,
-        cx,
-        0,
-    )
+    unsafe {
+        CreateIconFromResourceEx(
+            img.bytes.as_ptr(),
+            img.bytes.len() as u32,
+            1,          // fIcon = TRUE
+            0x00030000, // dwVer
+            cx,
+            cx,
+            0,
+        )
+    }
 }

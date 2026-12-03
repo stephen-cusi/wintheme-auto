@@ -11,9 +11,9 @@ use winreg::RegKey;
 pub struct Config {
     /// 切换模式："sun"(跟随日出日落) / "schedule"(定时) / "off"(暂停，仅托盘手动控制)
     pub mode: String,
-    /// 纬度（-90~90）。为 null 时自动通过系统位置 API / IP 获取。
+    /// 纬度（-90~90）。省略该键时自动通过系统位置 API / IP 获取。
     pub latitude: Option<f64>,
-    /// 经度（-180~180）。为 null 时自动通过系统位置 API / IP 获取。
+    /// 经度（-180~180）。省略该键时自动通过系统位置 API / IP 获取。
     pub longitude: Option<f64>,
     /// 定时模式：浅色时刻（24 小时制 "HH:MM"）
     pub light_time: String,
@@ -126,4 +126,29 @@ pub fn uninstall_startup() -> io::Result<()> {
         let _ = run.delete_value("WinThemeAuto");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_roundtrip() {
+        let cfg = Config::default();
+        let toml_str = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: Config = toml::from_str(&toml_str).unwrap();
+        assert_eq!(parsed.mode, "sun");
+        assert_eq!(parsed.latitude, None);
+        assert_eq!(parsed.longitude, None);
+        assert_eq!(parsed.check_interval_secs, 60);
+    }
+
+    #[test]
+    fn partial_toml_uses_defaults() {
+        let parsed: Config = toml::from_str("mode = \"schedule\"\nlight_time = \"08:00\"\n").unwrap();
+        assert_eq!(parsed.mode, "schedule");
+        assert_eq!(parsed.light_time, "08:00");
+        assert_eq!(parsed.dark_time, "19:00");
+        assert!(parsed.auto_start);
+    }
 }
